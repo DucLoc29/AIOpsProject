@@ -356,13 +356,15 @@ class AIOpsStateEngine:
         if len(score_win) > 5:
             score_win[:] = score_win[-5:]
 
-        # --- BƯỚC 2: CÔNG THỨC TOÁN HỌC DỰ BÁO CHUỖI THỜI GIAN 5 PHÚT ---
+        # --- BƯỚC 2: CÔNG THỨC HOLT'S DAMPED LINEAR TREND (GARDNER & MCKENZIE, 1985 · H=300s, Δt=2s, h=150) ---
         forecast_score, forecast_level, formula_prob_pct = compute_5m_trend_forecast(
             current_score=effective_score,
             window_scores=score_win,
             th_med=th_med,
             th_high=th_high,
             th_crit=th_crit,
+            horizon_seconds=300.0,
+            sample_interval_seconds=2.0,
         )
 
         thr_pct = round(float(svc_policy["forecast_threshold_pct"]), 1)
@@ -501,8 +503,11 @@ class AIOpsStateEngine:
                 "is_degraded": m1_degraded,
             },
             "model2": {
-                "algorithm": "Công thức Chuỗi thời gian: S_hat = EMA(S_t) + alpha * Slope * R_sustained",
+                "algorithm": "Holt's Damped Linear Trend (Gardner & McKenzie, 1985 · H=300s, Δt=2s, h=150)",
                 "feature_count": 5,
+                "horizon_seconds": 300,
+                "sample_interval_seconds": 2,
+                "horizon_steps": 150,
                 "forecast_score": forecast_score,
                 "forecast_level": forecast_level,
                 "forecast_label_vi": SEVERITY_LABELS_VI.get(forecast_level, forecast_level),

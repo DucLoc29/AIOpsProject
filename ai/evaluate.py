@@ -6,8 +6,8 @@ trên Dataset Hợp nhất duy nhất (`dataset/aiops_network_dataset.csv`).
 Luồng điều phối:
   - Bước 1: Gọi **Model 1 (`model1_eif_detector.pkl`)** (18 đặc trưng = 6 SLA x 3 đại lượng cửa sổ trượt)
     để đánh giá chất lượng hiện tại theo 4 mức độ (`NORMAL`, `MEDIUM`, `HIGH`, `CRITICAL`) theo ngưỡng hiệu chuẩn.
-  - Bước 2: Dùng **Công thức Dự báo Chuỗi thời gian 5 phút (`compute_5m_trend_forecast`)**
-    `S_hat(t+5m) = EMA(S_t) + alpha * Slope * R_sustained` để dự báo mức độ 5 phút tới.
+  - Bước 2: Dùng **Holt's Damped Linear Trend (`compute_5m_trend_forecast` — Gardner & McKenzie, 1985)**
+    `S_hat(t+h|t) = l_t + phi*(1-phi^h)/(1-phi)*b_t` (H=300s, Δt=2s, h=150) để dự báo mức độ 5 phút tới.
   - Bước 3: Cổng điều phối (Policy Gate) kích hoạt **Model 2 (`model2_rca_classifier.pkl`)**
     (36 đặc trưng = 6 SLA x 6 đại lượng cửa sổ trượt) để phân loại nguyên nhân sự cố (5 lớp)
     kèm kiểm tra ngưỡng tự tin (`confidence_threshold = 0.70`, dưới ngưỡng -> `Unknown_Anomaly`).
@@ -78,7 +78,7 @@ def orchestrate_pipeline(
     current_level = compute_severity_level(effective_score, th_med, th_high, th_crit)
     is_m1_degraded = current_level in ("HIGH", "CRITICAL")
 
-    # 2. Công thức Dự báo Chuỗi thời gian 5 phút tới (EWMA + Trend Slope * Sustained)
+    # 2. Công thức Holt's Damped Linear Trend (Gardner & McKenzie, 1985 · H=300s, Δt=2s, h=150)
     synthetic_window = [
         max(0.35, effective_score * (0.7 + 0.3 * max_sustained)),
         effective_score,
@@ -89,6 +89,8 @@ def orchestrate_pipeline(
         th_med=th_med,
         th_high=th_high,
         th_crit=th_crit,
+        horizon_seconds=300.0,
+        sample_interval_seconds=2.0,
     )
     if max_sustained <= 0.40:
         prob_5m_pct = min(prob_5m_pct, 18.0)

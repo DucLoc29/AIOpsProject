@@ -30,7 +30,7 @@
       "CRITICAL": 0.6709
     }
   },
-  "forecast_5m_formula": "S_hat(t+5m) = EMA(S_t) + alpha * Slope(S_{t-W..t}) * R_sustained",
+  "forecast_5m_formula": "Holt's Damped Linear Trend (Gardner & McKenzie, 1985): S_hat(t+h|t) = l_t + phi*(1-phi^h)/(1-phi)*b_t (H=300s, dt=2s, h=150)",
   "model2_rca_classifier": {
     "XGBoost_RCA": {
       "accuracy": 1.0,

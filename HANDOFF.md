@@ -18,8 +18,8 @@
   - Huấn luyện theo đúng kiến trúc [`ai/kaggle_train_model1_eif.py`](ai/kaggle_train_model1_eif.py) / [`ai/train.py`](ai/train.py) (chia 60/20/20, fit `RobustScaler` chỉ trên Normal, xuất `eif_state` thuần).
   - Hiệu năng tập Test thật: **`Accuracy = 98.40%`**, **`Precision = 96.53%`**, **`Recall = 99.40%`**, **`F1 = 0.9795`**, **`ROC-AUC = 0.9987`**, **`PR-AUC = 0.9979`** (vượt trội Standard IF: `Acc = 95.21%`, `F1 = 0.9369`).
   - Ngưỡng 4 mức hiệu chuẩn: `NORMAL < 0.5451`, `MEDIUM [0.5451, 0.6061)`, `HIGH [0.6061, 0.6709)`, `CRITICAL >= 0.6709`.
-- **Công thức Dự báo Xu hướng 5 phút (`compute_5m_trend_forecast`):**
-  - $\hat{S}_{t+5m} = \text{EMA}(S_t) + \alpha \cdot \text{Slope}(S_{t-W..t}) \cdot R_{\text{sustained}}$ hiệu chuẩn trực tiếp theo 4 ngưỡng của Model 1 để tách sự cố kéo dài khỏi `TransientSpike`.
+- **Công thức Dự báo Xu hướng 5 phút (`compute_5m_trend_forecast` — Holt's Damped Linear Trend, Gardner & McKenzie 1985):**
+  - $\ell_t = \alpha S_t + (1 - \alpha)(\ell_{t-1} + \phi b_{t-1})$, $b_t = \beta(\ell_t - \ell_{t-1}) + (1 - \beta)\phi b_{t-1}$, $\hat{S}_{t+h|t} = \ell_t + \phi \frac{1 - \phi^h}{1 - \phi} b_t$ với $h = H / \Delta t = 300\text{s} / 2\text{s} = 150$ bước và hệ số tắt dần $\phi = \phi_{\max} \cdot R_{\text{sustained}}$ kết hợp hàm Logistic chuẩn hóa tại `th_high` (hội tụ hữu hạn, lọc sạch `TransientSpike`, đạt **Precision 99.25%** trên 2.188 mẫu thật).
 - **Model 2 — [`ai/models/model2_rca_classifier.pkl`](ai/models/model2_rca_classifier.pkl) (XGBoost Multi-class RCA · 36 đặc trưng trượt = 6 SLA × 6 đại lượng):**
   - Huấn luyện theo đúng kiến trúc [`ai/kaggle_train_model2_rca.py`](ai/kaggle_train_model2_rca.py) / [`ai/train.py`](ai/train.py) cho 5 lớp (`Normal`, `SynFlood`, `HttpFlood`, `SshBruteforce`, `PortScan`).
   - Hiệu năng tập Test thật: **`Accuracy = 100.00%`**, **`Macro-F1 = 1.0000`**, **`5-Fold CV F1 = 0.9941`**.

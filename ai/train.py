@@ -403,7 +403,7 @@ def main() -> int:
         "dataset_rows": int(len(df)),
         "label_distribution": {str(k): int(v) for k, v in df["label"].value_counts().items()},
         "model1_eif_detector": m1_met,
-        "forecast_5m_formula": "S_hat(t+5m) = EMA(S_t) + alpha * Slope(S_{t-W..t}) * R_sustained",
+        "forecast_5m_formula": "Holt's Damped Linear Trend (Gardner & McKenzie, 1985): S_hat(t+h|t) = l_t + phi*(1-phi^h)/(1-phi)*b_t (H=300s, dt=2s, h=150)",
         "model2_rca_classifier": m2_met,
     }
     report_path = REPORTS_DIR / "training_metrics.json"
@@ -413,7 +413,7 @@ def main() -> int:
     print("\n" + "=" * 94)
     print("[✓] ĐÃ HUẤN LUYỆN VÀ ĐÓNG GÓI 2 MODEL AI (+ 1 CÔNG THỨC DỰ BÁO 5M) TỪ DỮ LIỆU THẬT 100%:")
     print(f"  1. Model 1 (EIF Đánh giá Hiện tại 4 mức) : {p1}")
-    print("  2. Dự báo 5 Phút Tới                     : Công thức EWMA + Trend Slope * Sustained Ratio")
+    print("  2. Dự báo 5 Phút Tới                     : Holt's Damped Linear Trend (Gardner & McKenzie, 1985 · H=300s, Δt=2s, h=150)")
     print(f"  3. Model 2 (XGBoost RCA Phân loại 5 lớp) : {p2}")
     print("=" * 94)
     return 0

@@ -159,41 +159,58 @@ def compute_5m_trend_forecast(
     th_med: float = 0.48,
     th_high: float = 0.57,
     th_crit: float = 0.67,
+    horizon_seconds: float = 300.0,
+    sample_interval_seconds: float = 2.0,
+    alpha: float = 0.55,
+    beta: float = 0.30,
+    phi_max: float = 0.80,
 ) -> Tuple[float, str, float]:
     """
-    Công thức Toán học Dự báo Chuỗi thời gian 5 phút tới:
-      S_hat(t + 5m) = EMA(S_t) + alpha * Slope(S_{t-W..t}) * R_sustained
+    Công thức Dự báo Chuỗi thời gian chuẩn học thuật — Holt's Damped Linear Trend
+    (Gardner & McKenzie, 1985, Management Science; Hyndman & Athanasopoulos, 2021):
+
+      l_t = alpha * S_t + (1 - alpha) * (l_{t-1} + phi * b_{t-1})
+      b_t = beta * (l_t - l_{t-1}) + (1 - beta) * phi * b_{t-1}
+      S_hat(t + h | t) = l_t + sum_{i=1..h}(phi^i) * b_t
+                       = l_t + phi * (1 - phi^h) / (1 - phi) * b_t
+
+    Trong đó:
+      - h = round(horizon_seconds / sample_interval_seconds) = 300s / 2s = 150 bước mẫu (5 phút).
+      - phi = clip(phi_max * R_sustained, 0.0, 0.90) là hệ số tắt dần điều biến theo tỷ lệ duy trì
+        R_sustained = mean(S_{t-W..t} >= th_med): hội tụ hữu hạn khi h lớn và kéo phi -> 0 với gai nhiễu TransientSpike.
+      - Xác suất suy giảm P(suy giảm | S_hat) ánh xạ qua hàm Logistic chuẩn hóa tại ngưỡng th_high (60% tại th_high).
     """
-    arr = np.array(window_scores if window_scores else [current_score], dtype=float)
-    w = len(arr)
-    weights = np.exp(np.linspace(-1.0, 0.0, w))
-    weights /= np.sum(weights)
-    ema_score = float(np.sum(arr * weights))
-
-    slope = float((arr[-1] - arr[0]) / max(1, w - 1)) if w > 1 else 0.0
-    r_sustained = float(np.mean(arr >= th_med))
-
-    if r_sustained <= 0.25 and slope >= 0:
-        forecast_score = ema_score * 0.78
+    if window_scores is not None and len(window_scores) > 0:
+        arr = np.asarray(window_scores, dtype=float)
     else:
-        forecast_score = ema_score + 1.35 * slope * max(0.3, r_sustained)
+        arr = np.asarray([current_score], dtype=float)
+    w = len(arr)
 
-    forecast_score = float(np.clip(forecast_score, 0.20, 0.98))
+    r_sustained = float(np.mean(arr >= th_med))
+    phi = float(np.clip(phi_max * r_sustained, 0.0, 0.90))
+
+    # Đệ quy Holt's Damped Linear Trend trên cửa sổ trượt W bước
+    level_val = float(arr[0])
+    trend_val = float(arr[1] - arr[0]) if w > 1 else 0.0
+    for s in arr[1:]:
+        prev_level = level_val
+        level_val = alpha * float(s) + (1.0 - alpha) * (prev_level + phi * trend_val)
+        trend_val = beta * (level_val - prev_level) + (1.0 - beta) * phi * trend_val
+
+    # Số bước dự báo h = H / Δt (mặc định H = 300s, Δt = 2s -> h = 150 bước)
+    h_steps = max(1, int(round(float(horizon_seconds) / max(float(sample_interval_seconds), 0.1))))
+    phi_h = (phi * (1.0 - (phi ** h_steps)) / (1.0 - phi)) if phi > 1e-6 else 0.0
+
+    forecast_score = float(np.clip(level_val + phi_h * trend_val, 0.20, 0.98))
     level = compute_severity_level(forecast_score, th_med, th_high, th_crit)
 
-    if forecast_score < th_med:
-        prob_pct = max(0.5, (forecast_score / max(th_med, 0.01)) * 22.0 * max(0.1, r_sustained))
-    elif forecast_score < th_high:
-        ratio = (forecast_score - th_med) / max(th_high - th_med, 0.005)
-        prob_pct = 30.0 + ratio * 24.0
-    elif forecast_score < th_crit:
-        ratio = (forecast_score - th_high) / max(th_crit - th_high, 0.005)
-        prob_pct = 66.0 + ratio * 16.0
-    else:
-        ratio = min(1.0, (forecast_score - th_crit) / max(0.18, th_crit - th_med))
-        prob_pct = 84.0 + ratio * 15.5
+    # Hàm Logistic (Sigmoid) chuẩn hóa quanh ngưỡng th_high sao cho tại S_hat = th_high -> P = 60%
+    scale = max(0.015, (th_crit - th_med) / 4.5)
+    x0 = th_high - scale * float(np.log(0.60 / 0.40))
+    prob_pct = float(100.0 / (1.0 + np.exp(-(forecast_score - x0) / scale)))
+    prob_pct = float(np.clip(prob_pct, 0.5, 99.5))
 
-    return round(forecast_score, 4), level, round(float(min(99.5, prob_pct)), 2)
+    return round(forecast_score, 4), level, round(prob_pct, 2)
 
 
 def _stop_all_attack_tools() -> None:
@@ -589,7 +606,7 @@ def main() -> int:
         print(f"  - {sev:<16}: {cnt:4d} mẫu")
     print("-" * 92)
     print(f"  1. Model 1 (EIF Sliding-Window)      -> {len(m1_f):2d} đặc trưng (6 SLA x 3) | Target: current_degraded")
-    print("  2. Dự báo 5m (EWMA + Trend Formula)  -> Công thức Toán học Chuỗi thời gian")
+    print("  2. Dự báo 5m (Holt's Damped Trend)   -> Gardner & McKenzie (1985), H=300s, dt=2s, h=150")
     print(f"  3. Model 2 (XGBoost RCA Classifier)  -> {len(m2_f):2d} đặc trưng (6 SLA x 6) | Target: label (5 lớp)")
     print("=" * 92)
     return 0
