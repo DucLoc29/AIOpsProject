@@ -1,14 +1,5 @@
 #!/usr/bin/env python3
-"""
-Extended Isolation Forest (EIF) - Hariri et al. (IEEE TKDE 2021).
-
-Cài đặt chuẩn toán học của Extended Isolation Forest bằng phép chiếu siêu phẳng
-nghiêng ngẫu nhiên (Random Oblique Hyperplane Cuts: n · x <= p, với n ~ N(0, I))
-kết hợp cây cô lập.
-
-Tương thích 100% với file model xuất từ Google Colab / Kaggle (`eif_state` dict
-chứa `rotations_`, `forests_`, `threshold_`) cũng như model lưu trực tiếp.
-"""
+"""Cài đặt thuật toán Extended Isolation Forest (Hariri et al., IEEE TKDE 2021)."""
 
 from typing import Any, Dict, List, Optional
 import numpy as np
@@ -116,7 +107,7 @@ class ExtendedIsolationForest:
 
     @classmethod
     def from_state(cls, state: Dict[str, Any]) -> "ExtendedIsolationForest":
-        """Khôi phục mô hình EIF từ `eif_state` xuất bởi Google Colab / Kaggle."""
+        """Khôi phục mô hình EIF từ dict eif_state."""
         obj = cls(
             n_estimators=int(state.get("n_estimators", 360)),
             n_rotations=int(state.get("n_rotations", 12)),

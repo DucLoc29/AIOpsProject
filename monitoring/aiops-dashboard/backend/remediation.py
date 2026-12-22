@@ -1,13 +1,5 @@
 #!/usr/bin/env python3
-"""
-Module Điều phối Lưu lượng Nền & Tự động Ứng phó Hướng Dịch vụ qua Mạng OOB (Service-Centric Auto-Remediation).
-
-Đặc điểm cốt lõi (100% Thực thi thật trên Containerlab):
-  1. Truy vết IP nguồn động và tự động chọn điểm chặn (Firewall FORWARD cho North-South, Host INPUT cho East-West LAN).
-  2. Mọi câu lệnh ứng phó `iptables` đều idempotent (`iptables -C` trước khi `iptables -I`) và
-     hỗ trợ Rollback độc lập từng dịch vụ bằng `iptables -D` (có kiểm tra rule dùng chung).
-  3. Bảo toàn chuỗi đếm gói kernel (`AIOPS_ACCT_IN`, `AIOPS_ACCT_OUT`) khi gỡ rule hoặc rollback toàn bộ.
-"""
+"""Module điều phối lưu lượng nền và tự động ứng phó iptables trên Containerlab."""
 
 import subprocess
 import urllib.request
@@ -74,14 +66,7 @@ def build_service_remediation_plan(
     attacker_ips: Optional[List[str]] = None,
     target_override: Optional[Tuple[str, int]] = None,
 ) -> Dict[str, Any]:
-    """
-    Sinh kế hoạch & câu lệnh tự động ứng phó ĐỘNG theo:
-      1. Danh sách IP tấn công THẬT vừa truy vết từ bộ đếm kernel (`attacker_ips`) — KHÔNG gắn cứng IP!
-      2. Vị trí mạng của từng IP nguồn:
-         - Nội bộ LAN (`192.168.10.x`, East-West không đi qua Firewall) -> chặn trực tiếp tại `INPUT` của server đích.
-         - Bên ngoài / Chi nhánh (`203.0.113.x`, `172.16.1.x`, North-South qua Firewall) -> chặn tại `FORWARD` của `firewall`.
-      3. Đúng địa chỉ & cổng dịch vụ (`-d <target_ip> --dport <target_port>`) để cô lập không ảnh hưởng dịch vụ khác.
-    """
+    """Sinh kế hoạch và câu lệnh iptables theo IP nguồn và hướng lưu lượng (North-South / East-West)."""
     srv_id = service.get("service_id", "srv_web_portal")
     srv_name = service.get("service_name", srv_id)
     srv_ip = str(service.get("address", "192.168.10.10"))
@@ -278,7 +263,7 @@ def ensure_background_normal_traffic() -> None:
     global _BG_TRAFFIC_PROC
     if _BG_TRAFFIC_PROC is not None and _BG_TRAFFIC_PROC.poll() is None:
         return
-    # Kiểm tra toàn hệ thống để KHÔNG bao giờ sinh nhiều bản sao `00_normal_traffic.sh` khi restart backend
+    # Tránh khởi chạy trùng lặp tiến trình 00_normal_traffic.sh khi restart backend
     try:
         chk = subprocess.run(
             ["pgrep", "-f", "00_normal_traffic.sh"],
@@ -419,7 +404,7 @@ def execute_oob_rollback(
     # Xóa sạch luật chặn trên Firewall FORWARD
     _run_docker_cmd(["exec", "clab-aiops-prod-firewall", "iptables", "-F", "FORWARD"], timeout=2.5)
 
-    # Trên 3 server đích: dọn toàn bộ luật DROP động trong INPUT nhưng lập tức nối lại chuỗi đếm AIOPS_ACCT_IN!
+    # Dọn các luật DROP trên 3 server đích và nối lại chuỗi đếm AIOPS_ACCT_IN
     clear_drops_sh = (
         "iptables -F INPUT 2>/dev/null || true; "
         "iptables -N AIOPS_ACCT_IN 2>/dev/null || true; "

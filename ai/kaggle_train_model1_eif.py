@@ -113,7 +113,7 @@ print("[✓] Đã khởi tạo xong thuật toán Extended Isolation Forest (EIF
 
 CUSTOM_DATASET_PATH = "/content/aiops_network_dataset.csv"
 
-# Đổi thành True nếu bạn để file dataset trong Google Drive
+# Bật True nếu đọc dataset từ Google Drive
 USE_GOOGLE_DRIVE = False
 
 if USE_GOOGLE_DRIVE:
@@ -124,14 +124,14 @@ SERVICE_CORE_KPIS = ["latency", "jitter", "packet_loss", "throughput", "response
 
 
 def resolve_colab_dataset_path(custom_path: str = "") -> str:
-    # 1. Ưu tiên đường dẫn bạn tự dán vào
+    # 1. Ưu tiên đường dẫn cấu hình sẵn
     if custom_path and custom_path.strip():
         clean_path = custom_path.strip()
         if os.path.exists(clean_path):
             return clean_path
-        raise FileNotFoundError(f"Đường dẫn bạn nhập không tồn tại: {clean_path}")
+        raise FileNotFoundError(f"Không tìm thấy đường dẫn dataset: {clean_path}")
 
-    # 2. Tự động quét trong /content/ và Google Drive (nếu đã mount)
+    # 2. Quét trong /content/ và Google Drive (nếu đã mount)
     candidates = (
         glob.glob("/content/**/aiops_network_dataset.csv", recursive=True)
         + glob.glob("/content/*.csv")
@@ -141,17 +141,17 @@ def resolve_colab_dataset_path(custom_path: str = "") -> str:
         if os.path.exists(p):
             return p
 
-    # 3. Nếu chưa có file nào trên Colab, tự động bật cửa sổ Upload từ máy tính
+    # 3. Fallback: chọn file upload trên Colab
     try:
         from google.colab import files
-        print("[!] Không tìm thấy file CSV trên Colab. Vui lòng chọn file từ máy tính để upload:")
+        print("[!] Không tìm thấy file CSV trên Colab, chọn file để upload:")
         uploaded = files.upload()
         if uploaded:
             return list(uploaded.keys())[0]
     except ImportError:
         pass
 
-    raise FileNotFoundError("Không tìm thấy file CSV nào! Hãy upload file hoặc dán đường dẫn vào CUSTOM_DATASET_PATH.")
+    raise FileNotFoundError("Không tìm thấy file CSV dataset.")
 
 
 csv_path = resolve_colab_dataset_path(CUSTOM_DATASET_PATH)

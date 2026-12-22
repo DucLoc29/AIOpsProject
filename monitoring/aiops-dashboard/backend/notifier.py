@@ -1,23 +1,5 @@
 #!/usr/bin/env python3
-"""
-Telegram ChatOps & Multi-Tier Alert Escalation Module (Pure Python stdlib).
-
-Thiết kế đáp ứng chuẩn vận hành NOC/SOC:
-  - Dùng Telegram Bot API Long Polling (`getUpdates?timeout=25`) chạy trên daemon thread riêng:
-    KHÔNG cần mở port inbound, KHÔNG cần tên miền hay HTTPS/SSL (chạy tốt trên Local VM, Azure VM và iPhone/Android).
-  - Zero-Crash: Nếu `.env` chưa cấu hình `TELEGRAM_BOT_TOKEN` hoặc `TELEGRAM_CHAT_ID`, tự động bỏ qua kênh Telegram.
-  - Non-Blocking: Mọi request gửi tin / sửa tin đẩy vào `queue.Queue` xử lý ở worker thread riêng (timeout=4s),
-    tuyệt đối KHÔNG bao giờ chặn `ENGINE._lock` hay vòng lặp telemetry 2s.
-  - Inline Buttons chống bấm đúp: Phê duyệt / Bỏ qua / Gỡ chặn trực tiếp từ Telegram, đồng bộ 2 chiều với Web
-    bằng `editMessageText` để xóa bàn phím cũ ngay sau khi sự cố đã được xử lý.
-  - Chính sách Leo thang 4 tầng + Auto-Resolved:
-      * Tầng 0 (SUPPRESSED): TransientSpike -> TUYỆT ĐỐI KHÔNG gửi Telegram.
-      * Tầng 1 (L1, t=0s): Cảnh báo ngay khi Model 2 chẩn đoán sự cố (kèm nút duyệt nếu Human-in-the-Loop).
-      * Tầng 2 (L2, sau ESCALATION_L2_SECONDS): Leo thang khi quá hạn chưa có phản hồi.
-      * Tầng 3 (L3, sau ESCALATION_L3_SECONDS): Tự động bảo vệ nếu fault != Unknown_Anomaly & confidence >= 80%
-        (Unknown_Anomaly KHÔNG BAO GIỜ tự chặn, chỉ báo kiểm tra thủ công).
-      * Auto-Resolved: Gửi tin hồi phục khi dịch vụ quay về NORMAL ổn định >= 2 chu kỳ liên tiếp.
-"""
+"""Module thông báo Telegram ChatOps và leo thang cảnh báo đa tầng."""
 
 from __future__ import annotations
 
@@ -367,7 +349,7 @@ class TelegramChatOpsNotifier:
     # Public non-blocking notification methods (called from app.py)
     # =========================================================================
     def send_test_message(self, actor: str = "admin (Web)") -> Tuple[bool, str]:
-        """Gửi 1 tin nhắn kiểm thử đồng bộ (chỉ gọi khi Admin bấm nút Test từ Web, KHÔNG giữ ENGINE._lock)."""
+        """Gửi tin nhắn kiểm thử kết nối Telegram."""
         if not self.enabled:
             return (
                 False,
@@ -556,7 +538,7 @@ class TelegramChatOpsNotifier:
         title: str,
         tier: str = "L1",
     ) -> None:
-        """Cảnh báo Unknown_Anomaly (KHÔNG BAO GIỜ tự chặn, kể cả ở Tầng 3)."""
+        """Gửi cảnh báo Unknown_Anomaly để quản trị viên kiểm tra thủ công."""
         if not self.enabled or not self.notify_ai:
             return
         if tier == "L3":
@@ -617,7 +599,7 @@ class TelegramChatOpsNotifier:
         status: str,
         summary: str,
     ) -> None:
-        """Thông báo cảnh báo hạ tầng cứng từ Prometheus/Alertmanager (chỉ báo, KHÔNG chạy iptables)."""
+        """Gửi thông báo cảnh báo hạ tầng từ Prometheus/Alertmanager."""
         if not self.enabled or not self.notify_infra:
             return
         is_resolved = str(status).lower() == "resolved"
@@ -777,7 +759,7 @@ class TelegramChatOpsNotifier:
         chat_id = str((msg.get("chat") or {}).get("id", ""))
         from_id = str((msg.get("from") or {}).get("id", ""))
 
-        # Lệnh /id cho phép lấy Chat ID nhanh khi mới thiết lập bot trên iPhone
+        # Lệnh /id trả về Chat ID hiện tại
         if cmd in ("/id", "/start") and (not self.allowed_ids or self._is_authorized(from_id, chat_id)):
             reply = (
                 "🤖 <b>AIOps Command Center Bot</b>\n"

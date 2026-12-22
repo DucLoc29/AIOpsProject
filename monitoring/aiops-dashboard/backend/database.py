@@ -1,17 +1,5 @@
 #!/usr/bin/env python3
-"""
-Tầng Cơ sở dữ liệu MongoDB Atlas (Cloud Database) cho AIOps Command Center.
-Hỗ trợ đầy đủ CRUD (Thêm / Sửa / Xóa) cho bảng `Services` đồng bộ trực tiếp lên MongoDB Atlas.
-
-Quản lý 7 Bảng (Collections) chuẩn trong database `AIOpsProject`:
-  1. `Services`           : Danh mục các Dịch vụ ứng dụng doanh nghiệp (Hỗ trợ CRUD Thêm / Sửa / Xóa động)
-  2. `AlertRules`         : Luật cảnh báo & chính sách ngưỡng AI (Global Policy Gate & Rule riêng theo từng Service)
-  3. `SystemSettings`     : Cấu hình vận hành toàn hệ thống (Leo thang L1->L2->L3, Cooldown, Telegram ChatOps, UI Polling)
-  4. `AIResults`          : Kết quả suy luận AI (Model 1 4-mức -> Dự báo 5m 4-mức -> Model 2 RCA) theo từng Service
-  5. `Alerts`             : Cảnh báo sự cố chính thức của từng Service (AI & Hạ tầng Alertmanager)
-  6. `RemediationActions` : Nhật ký câu lệnh tự động ứng phó khép kín theo IP:Port & Rollback từng dịch vụ
-  7. `Users`              : Tài khoản đăng nhập & phân quyền RBAC (`ADMIN` / `VIEWER`, trạng thái `ACTIVE` / `LOCKED`)
-"""
+"""Module kết nối và quản lý 7 collections trên MongoDB Atlas cho hệ thống AIOps."""
 
 import ipaddress
 import os

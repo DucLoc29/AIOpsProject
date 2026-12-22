@@ -1,25 +1,5 @@
 #!/usr/bin/env python3
-"""
-Bộ Thu thập Thực nghiệm 100% Dữ liệu thật từ Containerlab + Prometheus + Kernel Accounting + Data-Plane Probe
-& Xây dựng Dataset 6 Thông số SLA + Cửa sổ trượt 5 bước theo từng Dịch vụ.
-
-KHÔNG dùng `rng.normal` hay công thức giả lập theo nhãn!
-Mỗi dòng dữ liệu đều được đo trực tiếp mỗi 2 giây bằng đúng hàm `RealContainerlabTelemetryCollector`
-(Single Source of Truth dùng chung cho cả quá trình thu thập Dataset lẫn quá trình chạy Live trên Web).
-
-Quy trình thu thập (3 chu kỳ độc lập -> ~2.600+ mẫu thật, 43 cột):
-  1. `00_normal_traffic.sh` chạy nền liên tục tạo tải người dùng LAN & Chi nhánh thật.
-  2. Trong mỗi chu kỳ:
-       - Pha `Normal` + 1 đợt `05_transient_spike.sh` thật (ghi nhận gai nhiễu thoáng qua).
-       - Pha `SynFlood` (`01_internet_syn_flood.sh`) -> tác động thật lên `srv_web_portal (:80)`.
-       - Pha `HttpFlood` (`04_server_http_flood.sh`) -> tác động thật lên `srv_web_portal`, `srv_flask_api`, `srv_postgres_db`.
-       - Pha `SshBruteforce` (`03_ssh_bruteforce.sh`) -> tác động thật lên `srv_ssh_access (:22)`.
-       - Pha `PortScan` (`02_insider_port_scan.sh`) -> quét nội bộ tác động thật lên cả 4 dịch vụ.
-  3. Tính Cửa sổ trượt 5 bước ĐỘC LẬP trên chuỗi thời gian liên tục của từng `service_id`
-     (`6 thông số SLA x 6 đại lượng = 36 đặc trưng cửa sổ trượt`) và xuất:
-       - `ai/dataset/raw_service_6sla_timeseries.csv` (toàn bộ chuỗi đo thô)
-       - `ai/dataset/aiops_network_dataset.csv`       (dataset huấn luyện hợp nhất)
-"""
+"""Thu thập dữ liệu telemetry từ Containerlab và xây dựng dataset cửa sổ trượt 5 bước."""
 
 import argparse
 import os
@@ -91,10 +71,7 @@ ACTIVE_CLASSES = ("Normal", "SynFlood", "HttpFlood", "SshBruteforce", "PortScan"
 def compute_sustained_thresholds(
     clean_normal_df: pd.DataFrame,
 ) -> Tuple[Dict[str, float], Dict[str, float]]:
-    """
-    Tính ngưỡng bất thường duy trì (`sustained_ratio`) từ các mẫu Normal sạch (không gộp TransientSpike).
-    Dùng chung giữa bước tạo dataset và bước suy luận thời gian thực trong `app.py`!
-    """
+    """Tính ngưỡng sustained_ratio từ tập mẫu Normal sạch (không gộp TransientSpike)."""
     medians: Dict[str, float] = {}
     thresholds: Dict[str, float] = {}
     for k in SERVICE_CORE_KPIS:
@@ -116,12 +93,7 @@ def compute_sustained_thresholds(
 
 
 def get_model_feature_sets(df: pd.DataFrame) -> Tuple[List[str], List[str]]:
-    """
-    Trích xuất tập đặc trưng thuần túy từ 6 thông số SLA gốc qua Cửa sổ trượt 5 bước
-    cho 2 Mô hình AI:
-      - Model 1 (EIF Current Health Detector): 18 đặc trưng (6 SLA x 3 đại lượng: Current, Mean, Sustained)
-      - Model 2 (XGBoost Multi-class RCA Classifier): 36 đặc trưng (6 SLA x 6 đại lượng cửa sổ trượt)
-    """
+    """Trích danh sách 18 đặc trưng cho Model 1 (EIF) và 36 đặc trưng cho Model 2 (XGBoost)."""
     m1_features = []
     for k in SERVICE_CORE_KPIS:
         if k in df.columns:
@@ -257,10 +229,7 @@ def collect_live_scenarios_from_containerlab(
     cycles: int = 3,
     sample_interval: float = 2.0,
 ) -> pd.DataFrame:
-    """
-    Thu thập 100% DỮ LIỆU THẬT theo thời gian thực từ Containerlab + Prometheus + Kernel Accounting
-    + Data-Plane Active Probe trên 4 dịch vụ doanh nghiệp qua `cycles` chu kỳ độc lập.
-    """
+    """Thu thập chuỗi thời gian 6 chỉ số SLA từ Containerlab qua các chu kỳ kịch bản."""
     from database import DEFAULT_SERVICES
     from telemetry import RealContainerlabTelemetryCollector
 
@@ -272,8 +241,7 @@ def collect_live_scenarios_from_containerlab(
     collector.ensure_services_registered(services)
 
     print("=" * 92)
-    print(f"[*] BẮT ĐẦU THU THẬP 100% DỮ LIỆU THẬT TỪ CONTAINERLAB ({cycles} CHU KỲ ĐỘC LẬP, BƯỚC {sample_interval:.1f}s)")
-    print("    (Tuyệt đối KHÔNG dùng rng.normal hay số liệu giả lập!)")
+    print(f"[*] BẮT ĐẦU THU THẬP DỮ LIỆU TỪ CONTAINERLAB ({cycles} CHU KỲ, BƯỚC {sample_interval:.1f}s)")
     print("=" * 92)
 
     bg_proc = subprocess.Popen(
@@ -349,9 +317,9 @@ def collect_live_scenarios_from_containerlab(
             start_new_session=True,
         )
         try:
-            # 1. Pha khởi động (warmup 4s) — bỏ qua khỏi tập huấn luyện để không nhiễu nhãn biên
+            # 1. Pha khởi động (warmup)
             _record_ticks(warmup_ticks, label, affected, phase_tag="warmup")
-            # 2. Pha tấn công ổn định (100% nhãn sạch)
+            # 2. Pha tấn công ổn định
             _record_ticks(steady_ticks, label, affected, phase_tag="steady")
         finally:
             try:
@@ -367,7 +335,7 @@ def collect_live_scenarios_from_containerlab(
                 pass
             _stop_all_attack_tools()
 
-        # 3. Pha hồi phục tự nhiên về Normal (10s) để cửa sổ trượt sạch hoàn toàn trước kịch bản kế tiếp
+        # 3. Pha hồi phục về Normal (cooldown) trước kịch bản kế tiếp
         _record_ticks(cooldown_ticks, "Normal", set(), phase_tag="cooldown")
 
     try:
@@ -380,11 +348,11 @@ def collect_live_scenarios_from_containerlab(
         for cycle in range(1, cycles + 1):
             print(f"\n[*] === CHU KỲ THU THẬP THỰC NGHIỆM {cycle}/{cycles} ===", flush=True)
 
-            # 1. Pha Normal chuẩn (18 ticks = 36s -> 72 mẫu thật)
+            # 1. Pha Normal nền (18 ticks = 36s)
             print("     [+] Thu thập pha Normal baseline (36s)...", flush=True)
             _record_ticks(18, "Normal", set(), phase_tag="steady")
 
-            # 2. Pha Gai nhiễu thoáng qua THẬT (05_transient_spike.sh — 2s rồi tự dừng)
+            # 2. Pha gai nhiễu thoáng qua (05_transient_spike.sh)
             print("     [+] Chạy kịch bản thật: 05_transient_spike.sh (2s) -> ghi nhận TransientSpike thật", flush=True)
             sp_proc = subprocess.Popen(
                 ["bash", str(SCENARIOS_DIR / "05_transient_spike.sh"), "2"],
@@ -406,7 +374,7 @@ def collect_live_scenarios_from_containerlab(
             # Hồi phục sau gai nhiễu
             _record_ticks(10, "Normal", set(), phase_tag="steady")
 
-            # 3. SynFlood trên Web Portal (:80) — 50 ticks/chu kỳ x 3 = 150 mẫu SynFlood thật
+            # 3. SynFlood trên Web Portal (:80)
             _run_attack_phase(
                 label="SynFlood",
                 script_name="01_internet_syn_flood.sh",
@@ -416,7 +384,7 @@ def collect_live_scenarios_from_containerlab(
                 cooldown_ticks=6,
             )
 
-            # 4. HttpFlood trên 3 tầng Web (:80) -> API (:5000) -> DB (:5432) — 28 ticks x 3 srv x 3 = 252 mẫu HttpFlood thật
+            # 4. HttpFlood trên Web (:80), API (:5000) và DB (:5432)
             _run_attack_phase(
                 label="HttpFlood",
                 script_name="04_server_http_flood.sh",
@@ -426,7 +394,7 @@ def collect_live_scenarios_from_containerlab(
                 cooldown_ticks=6,
             )
 
-            # 5. SshBruteforce trên SSH (:22) — 50 ticks/chu kỳ x 3 = 150 mẫu SshBruteforce thật
+            # 5. SshBruteforce trên SSH (:22)
             _run_attack_phase(
                 label="SshBruteforce",
                 script_name="03_ssh_bruteforce.sh",
@@ -436,7 +404,7 @@ def collect_live_scenarios_from_containerlab(
                 cooldown_ticks=6,
             )
 
-            # 6. PortScan nội bộ LAN quét cả 4 dịch vụ — 24 ticks x 4 srv x 3 = 288 mẫu PortScan thật
+            # 6. PortScan nội bộ LAN quét 4 dịch vụ
             _run_attack_phase(
                 label="PortScan",
                 script_name="02_insider_port_scan.sh",
@@ -473,10 +441,7 @@ def build_unified_dataset_from_raw(
     window_size: int = 5,
     forecast_horizon: int = 5,
 ) -> pd.DataFrame:
-    """
-    Tính Cửa sổ trượt 5 bước ĐỘC LẬP trên từng chuỗi thời gian của mỗi `service_id`
-    (khớp 100% cơ chế `self.service_windows[sid]` của backend thời gian thực).
-    """
+    """Tính cửa sổ trượt 5 bước theo từng service_id từ dữ liệu thô."""
     # Tính ngưỡng baseline Normal sạch (loại trừ warmup, cooldown và transient_spike)
     clean_normal = df_raw[
         (df_raw["label"] == "Normal")

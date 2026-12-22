@@ -40,7 +40,7 @@ def resolve_colab_dataset_path(custom_path: str = "") -> str:
         clean_path = custom_path.strip()
         if os.path.exists(clean_path):
             return clean_path
-        raise FileNotFoundError(f"Đường dẫn bạn nhập không tồn tại: {clean_path}")
+        raise FileNotFoundError(f"Không tìm thấy đường dẫn dataset: {clean_path}")
 
     candidates = (
         glob.glob("/content/**/aiops_network_dataset.csv", recursive=True)
@@ -53,14 +53,14 @@ def resolve_colab_dataset_path(custom_path: str = "") -> str:
 
     try:
         from google.colab import files
-        print("[!] Không tìm thấy file CSV trên Colab. Vui lòng chọn file từ máy tính để upload:")
+        print("[!] Không tìm thấy file CSV trên Colab, chọn file để upload:")
         uploaded = files.upload()
         if uploaded:
             return list(uploaded.keys())[0]
     except ImportError:
         pass
 
-    raise FileNotFoundError("Không tìm thấy file CSV nào! Hãy upload file hoặc dán đường dẫn vào CUSTOM_DATASET_PATH.")
+    raise FileNotFoundError("Không tìm thấy file CSV dataset.")
 
 
 csv_path = resolve_colab_dataset_path(CUSTOM_DATASET_PATH)

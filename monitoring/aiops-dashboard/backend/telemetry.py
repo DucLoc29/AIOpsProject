@@ -1,17 +1,5 @@
 #!/usr/bin/env python3
-"""
-Tầng Thu thập Telemetry 100% Thời gian thực (Single Source of Truth) cho cả:
-  1. Bộ thu thập Dataset thực nghiệm (`ai/collector/prepare_two_stage_datasets.py`)
-  2. Hệ thống Giám sát & Tự động Ứng phó Live (`monitoring/aiops-dashboard/backend/app.py`)
 
-Nguyên tắc 100% Dữ liệu thật:
-  - TUYỆT ĐỐI KHÔNG dùng `rng.normal` hay công thức giả lập.
-  - TUYỆT ĐỐI KHÔNG đọc tên kịch bản / nhãn hay dùng `if/elif` phân loại tấn công trước AI.
-  - Mọi chỉ số đều đo trực tiếp từ 3 nguồn vật lý trên Containerlab:
-      (a) Data-Plane Active Probe Burst từ `firewall` (192.168.10.1 -> address:port)
-      (b) Kernel Per-Port Packet/Byte Accounting (`iptables` chains `AIOPS_ACCT_IN`/`OUT`)
-      (c) Prometheus (`http://127.0.0.1:9090`, scrape 2s)
-"""
 
 import concurrent.futures
 import json
@@ -45,7 +33,7 @@ HOST_INSTANCE_MAP: Dict[str, str] = {
 # Các IP máy khách / bên ngoài cần theo dõi tốc độ gói theo nguồn (từ 3 phía: Internet, Chi nhánh, Nội bộ LAN)
 TRACKED_CLIENT_IPS: Tuple[str, ...] = ("203.0.113.10", "172.16.1.10", "192.168.10.30")
 
-# Danh sách Whitelist hạ tầng lõi — TUYỆT ĐỐI không bao giờ tự chặn nhầm
+# Danh sách Whitelist hạ tầng lõi 
 CORE_WHITELIST_IPS = frozenset(
     {"127.0.0.1", "0.0.0.0", "192.168.10.1", "192.168.10.10", "192.168.10.20", "192.168.10.21"}
 )
@@ -82,7 +70,7 @@ def probe_one(item):
                     data = s.recv(256)
                     if not data.startswith(b"HTTP/"):
                         continue
-                    # Chỉ chấp nhận 2xx/3xx (nếu 502/503/504 là suy giảm thật!)
+                    # Chỉ chấp nhận phản hồi 2xx/3xx (5xx tính là lỗi)
                     parts = data[:24].split()
                     if len(parts) >= 2 and parts[1].startswith(b"5"):
                         continue
@@ -157,12 +145,7 @@ def resolve_host_container(service: Dict[str, Any]) -> Tuple[str, str]:
 
 
 def ensure_port_accounting_chains(services: List[Dict[str, Any]]) -> None:
-    """
-    Khởi tạo chuỗi đếm gói/byte kernel (`AIOPS_ACCT_IN`, `AIOPS_ACCT_OUT`) trên các server đích.
-    Hoàn toàn chỉ đếm (không DROP), loại trừ IP probe của Firewall (192.168.10.1) để không tự nhiễu,
-    và đặt ở cuối chuỗi `INPUT` nên các gói tin bị chặn bởi `iptables -I INPUT 1 ... -j DROP`
-    sẽ lập tức không còn được đếm (hồi phục tự nhiên ngay sau khi chặn!).
-    """
+    """Khởi tạo chuỗi đếm gói/byte kernel (AIOPS_ACCT_IN, AIOPS_ACCT_OUT) trên các server đích."""
     host_ports: Dict[str, List[int]] = {
         "clab-aiops-prod-service-server": [],
         "clab-aiops-prod-app-server": [],
@@ -193,7 +176,7 @@ def ensure_port_accounting_chains(services: List[Dict[str, Any]]) -> None:
                     f'iptables -C AIOPS_ACCT_OUT -p tcp --sport {p} -m comment --comment "out_tcp_{p}" 2>/dev/null || iptables -A AIOPS_ACCT_OUT -p tcp --sport {p} -m comment --comment "out_tcp_{p}"',
                 ]
             )
-        # Bộ đếm theo từng IP nguồn (Internet / Branch / Insider LAN) để truy vết động kẻ tấn công thật (0ms thêm)
+        # Bộ đếm theo từng IP nguồn để truy vết IP tấn công
         for src_ip in TRACKED_CLIENT_IPS:
             tag_ip = src_ip.replace(".", "_")
             cmds.extend(
@@ -263,10 +246,7 @@ def _query_prom_http(prom_url: str, promql: str) -> float:
 
 
 def probe_services_dataplane(services: List[Dict[str, Any]]) -> Dict[str, Dict[str, float]]:
-    """
-    Chạy Active Probe đa dịch vụ trực tiếp từ `firewall` (192.168.10.1) qua Data Plane thật.
-    Không bị chặn bởi rule bảo vệ IP tấn công (203.0.113.10 / 172.16.1.10 / 192.168.10.30).
-    """
+    """Chạy Active Probe đa dịch vụ từ container firewall (192.168.10.1) qua Data Plane."""
     if not services:
         return {}
     payload = [
@@ -292,15 +272,11 @@ def probe_services_dataplane(services: List[Dict[str, Any]]) -> Dict[str, Dict[s
 
 
 class RealContainerlabTelemetryCollector:
-    """
-    Bộ thu thập Telemetry 100% thật duy nhất (Single Source of Truth) cho cả offline dataset & live web.
-    Lưu giữ snapshot bộ đếm kernel của tick trước để tính tốc độ thực (pkts/s, bytes/s) mỗi 2 giây.
-    """
+    """Thu thập dữ liệu telemetry từ Containerlab, Prometheus và bộ đếm iptables."""
 
     def __init__(self, prom_url: str = "http://127.0.0.1:9090", rate_window_steps: int = 4) -> None:
         self.prom_url = prom_url.rstrip("/")
-        # Bộ đệm vòng 4 mẫu (~6 giây ở bước 2s) tính tốc độ tương đương PromQL `rate(...[6s])`,
-        # giúp bắt trọn các đợt quét định kỳ (PortScan chu kỳ ~5.2s) và hồi phục sạch trong 6s sau iptables DROP.
+        # Bộ đệm vòng 4 mẫu (~6 giây ở chu kỳ 2s) để tính tốc độ pkts/s và bytes/s
         self._counter_history: Deque[Tuple[float, Dict[str, Dict[str, Tuple[int, int]]]]] = deque(
             maxlen=max(2, rate_window_steps)
         )
@@ -337,7 +313,7 @@ class RealContainerlabTelemetryCollector:
         if active_url is None:
             return False, {}
 
-        # Dùng cửa sổ [6s] khớp scrape_interval=2s -> phản ứng nhanh & tự hồi phục sau 6-8s khi iptables chặn!
+        # Cửa sổ [6s] khớp với scrape_interval=2s
         queries = {
             "srv_rx_bytes": 'sum(rate(node_network_receive_bytes_total{instance="service-server",device="eth1"}[6s]))',
             "srv_tx_bytes": 'sum(rate(node_network_transmit_bytes_total{instance="service-server",device="eth1"}[6s]))',
@@ -374,11 +350,7 @@ class RealContainerlabTelemetryCollector:
     def sample_all_services(
         self, services: List[Dict[str, Any]]
     ) -> Tuple[bool, Dict[str, float], Dict[str, Dict[str, float]]]:
-        """
-        Thu thập 1 mẫu thời gian thực đầy đủ cho TẤT CẢ dịch vụ:
-          - Trả về: `(prom_ok, host_prom_telemetry, service_6sla_map)`
-          - Hoàn toàn dựa trên phép đo vật lý thật — không dùng nhãn hay luật phân loại kịch bản!
-        """
+        """Thu thập 1 mẫu thời gian thực cho tất cả dịch vụ."""
         self.ensure_services_registered(services)
 
         containers = sorted({resolve_host_container(s)[0] for s in services})
@@ -437,7 +409,7 @@ class RealContainerlabTelemetryCollector:
             burst_jit = float(pr.get("burst_jitter_ms", 0.0))
             probe_resp = float(pr.get("response_ms", lat))
 
-            # 2. Bộ đếm gói/byte kernel theo ĐÚNG cổng dịch vụ (không bị rò rỉ bởi reverse-proxy ephemeral port!)
+            # 2. Bộ đếm gói/byte kernel theo từng cổng dịch vụ
             rmap = rates_by_host.get(container, {})
             open_ports = ports_by_host.get(container, [port])
 
@@ -475,14 +447,11 @@ class RealContainerlabTelemetryCollector:
             api_lat_ms = float(prom_tele.get("api_lat_s", 0.0)) * 1000.0
             api_rps = float(prom_tele.get("api_rps", 0.0))
 
-            # 4. Công thức vật lý DUY NHẤT cho 6 thông số SLA (KHÔNG phụ thuộc tên kịch bản!)
-            # 4a. Throughput (KB/s): byte thực tế vào/ra ĐÚNG cổng dịch vụ + gói SYN/RST cổng đóng trên máy chủ
+            # 4. Tính 6 chỉ số SLA cho từng dịch vụ
+            # 4a. Throughput (KB/s)
             throughput_kbps = (in_bytes_p + out_bytes_p + closed_in_syn_bytes + closed_out_rst_bytes) / 1024.0
 
-            # 4b. Packet Loss / TCP Uncompleted & Rejected Rate (%) theo ĐÚNG từng cổng dịch vụ:
-            #     Theo RFC 793, mỗi kết nối TCP hợp lệ có >= 2 gói non-SYN (ACK, DATA/FIN) sau SYN.
-            #     Không cộng `Tcp_RetransSegs` toàn host để tránh hiện tượng retransmit FIN/ACK cũ tới IP
-            #     đã bị Firewall chặn gây nhiễu chéo sang các dịch vụ khác trên cùng máy chủ.
+            # 4b. Packet Loss (%) theo RFC 793 kết hợp kết quả Active Probe
             probe_loss_pct = (1.0 - up_ratio) * 100.0
             non_syn_in = max(0.0, in_tcp_p - in_syn_p)
             uncompleted_syn = max(0.0, in_syn_p - 0.5 * non_syn_in - 3.0)
@@ -551,15 +520,7 @@ class RealContainerlabTelemetryCollector:
     def detect_attacker_ips(
         self, fault_class: str, service: Dict[str, Any]
     ) -> Tuple[List[str], Optional[Tuple[str, int]]]:
-        """
-        Truy vết ĐỘNG danh sách IP nguồn đang thực sự gây ra sự cố từ bộ đếm kernel `AIOPS_ACCT_IN`
-        (kèm dự phòng `/proc/net/tcp`), hỗ trợ cả 3 hướng tấn công (Internet / Branch / Insider LAN)
-        và cả tấn công đa nguồn đồng thời (DDoS) mà KHÔNG gắn cứng IP theo loại lỗi!
-
-        Trả về: `(attacker_ips, target_override)`
-          - `target_override`: `(target_ip, target_port)` nếu lưu lượng HttpFlood ở tầng API/DB đi qua
-            Nginx Reverse Proxy (`192.168.10.10:80`) để chặn đúng tại biên đầu vào mà vẫn whitelist App/Nginx.
-        """
+        """Truy vết IP nguồn từ bộ đếm kernel AIOPS_ACCT_IN và dự phòng /proc/net/tcp."""
         container, _ = resolve_host_container(service)
         port = int(service.get("port", 80))
 
@@ -611,14 +572,13 @@ class RealContainerlabTelemetryCollector:
         }
         min_thr = thresholds.get(fault_class, 20.0)
 
-        # 1. Kiểm tra trực tiếp trên máy chủ đích của dịch vụ trước (bắt được cả trường hợp Insider đánh thẳng :5000 / :5432!)
+        # 1. Kiểm tra trực tiếp trên máy chủ đích của dịch vụ
         direct_scores = _score_on_host(container, port)
         offenders = _pick_offenders(direct_scores, min_thr)
         if offenders:
             return offenders, None
 
-        # 2. Với HttpFlood lan xuống tầng API (:5000) hoặc DB (:5432) qua Nginx Reverse Proxy (192.168.10.10:80):
-        #    Truy ngược lên `service-server:80` để bắt đúng IP khách tấn công từ bên ngoài / chi nhánh / LAN!
+        # 2. Với HttpFlood đi qua Nginx Reverse Proxy (192.168.10.10:80), truy ngược lên service-server:80
         if fault_class == "HttpFlood" and container != "clab-aiops-prod-service-server":
             proxy_scores = _score_on_host("clab-aiops-prod-service-server", 80)
             proxy_offenders = _pick_offenders(proxy_scores, min_thr)

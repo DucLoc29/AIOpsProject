@@ -1,23 +1,5 @@
 #!/usr/bin/env python3
-"""
-Giai đoạn 4: Huấn luyện 2 Mô hình AI Độc lập từ 1 Dataset Hợp nhất 100% Thực nghiệm (`ai/dataset/aiops_network_dataset.csv`).
-Đồng bộ 100% kiến trúc với 2 file huấn luyện Google Colab (`kaggle_train_model1_eif.py` & `kaggle_train_model2_rca.py`):
-
-  - MODEL 1 (`ai/models/model1_eif_detector.pkl`):
-    + Thuật toán: Extended Isolation Forest (EIF, 12 phép quay trực giao x 30 cây = 360 cây)
-    + Đặc trưng: 18 đặc trưng cửa sổ trượt (`6 thông số SLA x 3 đại lượng: Current, _roll_mean, _sustained_ratio`)
-    + Chia tập: Train 60% / Validation 20% (hiệu chuẩn ngưỡng) / Test 20% (đánh giá độc lập)
-    + Đầu ra: `eif_state` (dict thuần tránh lỗi pickle) + `thresholds_4level` (`NORMAL`, `MEDIUM`, `HIGH`, `CRITICAL`).
-
-  - CÔNG THỨC DỰ BÁO 5 PHÚT (`compute_5m_trend_forecast`):
-    + `S_hat(t+5m) = EMA(S_t) + alpha * Slope(S_{t-W..t}) * R_sustained`
-
-  - MODEL 2 (`ai/models/model2_rca_classifier.pkl`):
-    + Thuật toán: XGBoost Multi-class Classifier (so sánh 4 thuật toán bằng Pipeline 5-Fold StratifiedKFold CV)
-    + Đặc trưng: 36 đặc trưng cửa sổ trượt (`6 thông số SLA x 6 đại lượng thời gian`)
-    + Đầu ra: 5 lớp (`Normal`, `SynFlood`, `HttpFlood`, `SshBruteforce`, `PortScan`) + `confidence_threshold = 0.70`
-      (dưới 70% đẩy về `Unknown_Anomaly` để cảnh báo quản trị viên, không tự chặn nhầm).
-"""
+"""Huấn luyện Model 1 (Extended Isolation Forest) và Model 2 (XGBoost RCA) từ dataset hợp nhất."""
 
 import argparse
 import json
@@ -96,7 +78,7 @@ def train_model1_eif(
         X_temp, y_temp, test_size=0.25, stratify=y_temp, random_state=random_state
     )
 
-    # Fit RobustScaler CHỈ trên tập Normal (y_tr == 0)
+    # Fit RobustScaler trên tập Normal (y_tr == 0)
     scaler = RobustScaler().fit(X_tr[y_tr == 0])
     X_tr_s = np.arcsinh(scaler.transform(X_tr))
     X_val_s = np.arcsinh(scaler.transform(X_val))
@@ -156,7 +138,7 @@ def train_model1_eif(
     tn, fp, fn, tp = confusion_matrix(y_te, eif_preds).ravel()
     print(f"[*] Confusion Matrix EIF (Test): TP={tp}, FP={fp}, TN={tn}, FN={fn} (FPR={fp/(fp+tn)*100:.2f}%)")
 
-    # Hiệu chuẩn 4 mức ngưỡng từ tập Validation -> chống data leakage
+    # Hiệu chuẩn 4 mức ngưỡng từ tập Validation
     val_normal_scores = eif_val_scores[y_val == 0]
     calibrated_quantile = float(np.mean(val_normal_scores <= best_th_val) * 100.0)
 

@@ -1,26 +1,5 @@
 #!/usr/bin/env python3
-"""
-AIOps Command Center Server (172.20.20.55:5000 / localhost:5000).
-Trung tâm Chỉ huy Giám sát, Dự báo Suy giảm & Tự động Ứng phó Sự cố Hướng Dịch vụ — 100% DỮ LIỆU THẬT.
-
-Kiến trúc chuẩn hóa:
-  1. Thu thập 100% Thời gian thực qua `RealContainerlabTelemetryCollector` (Single Source of Truth):
-     - Đo trực tiếp 6 Thông số SLA (`latency`, `jitter`, `packet_loss`, `throughput`, `response_time`, `uptime`)
-       từ Data-Plane Active Probe (`firewall` -> `192.168.10.x:port`) + Kernel Per-Port Accounting + Prometheus (2s).
-     - Hoàn toàn 100% thời gian thực — không có chế độ giả lập hay nút kích hoạt kịch bản trên giao diện.
-  2. Nạp trực tiếp 2 Mô hình AI huấn luyện từ dataset 100% thực nghiệm:
-     - Bước 1 — Model 1 (`ai/models/model1_eif_detector.pkl`, EIF 18 đặc trưng trượt + `thresholds_4level`):
-       Đánh giá sức khỏe hiện tại theo 4 mức độ (`NORMAL`, `MEDIUM`, `HIGH`, `CRITICAL`).
-     - Bước 2 — Công thức Chuỗi thời gian 5 phút (`compute_5m_trend_forecast`):
-       Dự báo 4 mức độ tương lai & lọc gai nhiễu thoáng qua (TransientSpike).
-     - Bước 3 — Model 2 (`ai/models/model2_rca_classifier.pkl`, XGBoost 36 đặc trưng trượt + `confidence_threshold=0.70`):
-       Phân loại nguyên nhân gốc 5 lớp (`Normal`, `SynFlood`, `HttpFlood`, `SshBruteforce`, `PortScan`)
-       hoặc `Unknown_Anomaly` nếu độ tự tin < 70% / dịch vụ sập không có lưu lượng tấn công.
-  3. Vòng lặp khép kín Tự động Ứng phó (Closed-Loop Real Auto-Remediation):
-     - Tự động nhận diện kể cả khi chạy tấn công từ Terminal bên ngoài!
-     - Thực thi lệnh `iptables` thật (Firewall cho North-South & Host cho East-West PortScan).
-     - Hồi phục tự nhiên về `Bình thường (NORMAL)` sau vài giây khi gói tin tấn công bị chặn thật.
-"""
+"""AIOps Command Center Backend Server."""
 
 import json
 import mimetypes
@@ -98,7 +77,7 @@ class AIOpsStateEngine:
         self.m1_bundle = joblib.load(MODELS_DIR / "model1_eif_detector.pkl")
         self.m1_model: ExtendedIsolationForest = load_eif_from_bundle(self.m1_bundle)
         self.m2_rca_bundle = joblib.load(MODELS_DIR / "model2_rca_classifier.pkl")
-        # Tối ưu suy luận thời gian thực trên mẫu nhỏ: tắt đa luồng overhead của XGBoost (nhanh hơn ~10x)
+        # Đặt n_jobs=1 cho suy luận mẫu đơn của XGBoost
         try:
             self.m2_rca_bundle["model"].set_params(n_jobs=1)
         except Exception:
@@ -125,8 +104,7 @@ class AIOpsStateEngine:
             f"Lớp: {list(self.m2_rca_bundle.get('class_names', []))} | Ngưỡng tự tin chuẩn: {self.m2_default_conf_pct:.1f}%)"
         )
 
-        # Nạp ngưỡng `sustained_ratio` từ ĐÚNG các mẫu Normal sạch (loại bỏ TransientSpike)
-        # dùng cùng hàm `compute_sustained_thresholds` với bộ tạo dataset để đồng nhất 100%!
+        # Tính ngưỡng sustained_ratio từ tập mẫu Normal sạch dùng chung hàm compute_sustained_thresholds
         self.df = pd.read_csv(DATASET_PATH).replace([np.inf, -np.inf], np.nan).fillna(0.0)
         if "severity_level" in self.df.columns:
             clean_normal = self.df[(self.df["label"] == "Normal") & (self.df["severity_level"] == "NORMAL")]
@@ -243,7 +221,7 @@ class AIOpsStateEngine:
                 else:
                     sample = (False, {}, {})
 
-                # Tính toàn bộ Cửa sổ trượt + Batch EIF + XGBoost NGOÀI self._lock -> `/api/state` luôn < 3ms!
+                # Tính cửa sổ trượt và suy luận AI ngoài lock để không chặn API HTTP
                 precomputed = self._compute_evaluations_no_lock(
                     services_snapshot, sample, lab_up, dp_ready
                 )
@@ -260,7 +238,7 @@ class AIOpsStateEngine:
                         allow_remediation=True,
                     )
 
-                # Thực thi `docker exec iptables` và đẩy Telegram NGOÀI lock để tuyệt đối không làm đứng Web UI!
+                # Thực thi lệnh iptables và gửi thông báo ngoài lock
                 for srv_doc, plan, conf_str, mode, result_id, actor in actions_to_run:
                     self._run_remediation_async(srv_doc, plan, conf_str, mode, result_id, actor=actor)
                 self._dispatch_notify_events(notify_events)
@@ -315,9 +293,7 @@ class AIOpsStateEngine:
         feat_row: Dict[str, float],
         precomputed_eif_score: float | None = None,
     ) -> Dict[str, Any]:
-        """
-        Chạy thật 2 Mô hình AI + Công thức Dự báo 5m trên vector đặc trưng cửa sổ trượt 36 chiều đo thật 100%.
-        """
+        """Đánh giá trạng thái 1 dịch vụ bằng Model 1, dự báo 5 phút và Model 2."""
         sid = service["service_id"]
 
         # --- BƯỚC 1: MODEL 1 (Extended Isolation Forest - 18 features trượt) ---
@@ -335,10 +311,7 @@ class AIOpsStateEngine:
         th_crit = float(svc_policy["m1_threshold_critical"])
         m2_conf_thr = max(0.50, min(0.95, float(svc_policy["m2_confidence_threshold_pct"]) / 100.0))
 
-        # Độ duy trì trên cửa sổ trượt 5 bước:
-        #   - 1-2 bước (max_sustained <= 0.40, ~2-4 giây gai nhiễu thoáng qua như 05_transient_spike.sh)
-        #     -> giữ mức MEDIUM để chống báo động giả!
-        #   - Từ 3 bước trở lên (max_sustained >= 0.60, >= 6 giây duy trì) -> đánh giá đúng mức HIGH/CRITICAL.
+        # Giữ mức MEDIUM nếu bất thường mới kéo dài 1-2 nhịp (max_sustained <= 0.40)
         max_sustained = float(
             max(feat_row.get(f"{k}_sustained_ratio", 0.0) for k in SERVICE_CORE_KPIS)
         )
@@ -356,7 +329,7 @@ class AIOpsStateEngine:
         if len(score_win) > 5:
             score_win[:] = score_win[-5:]
 
-        # --- BƯỚC 2: CÔNG THỨC HOLT'S DAMPED LINEAR TREND (GARDNER & MCKENZIE, 1985 · H=300s, Δt=2s, h=150) ---
+        # --- BƯỚC 2: CÔNG THỨC HOLT'S DAMPED LINEAR TREND (1985 · H=300s, Δt=2s, h=150) ---
         forecast_score, forecast_level, formula_prob_pct = compute_5m_trend_forecast(
             current_score=effective_score,
             window_scores=score_win,
@@ -395,8 +368,7 @@ class AIOpsStateEngine:
             x_m2_rca_s = self.m2_rca_bundle["scaler"].transform(x_m2_rca)
             probs_m2_rca = self.m2_rca_bundle["model"].predict_proba(x_m2_rca_s)[0]
             class_probs = {cls: round(float(p) * 100.0, 2) for cls, p in zip(class_names, probs_m2_rca)}
-            # Nếu dịch vụ thật sự ngừng phản hồi hoàn toàn (uptime ~ 0%) mà không có lưu lượng tấn công,
-            # không chặn nhầm bằng iptables -> báo Unknown_Anomaly để quản trị viên kiểm tra tiến trình dịch vụ.
+            # Nếu dịch vụ ngừng phản hồi mà không có lưu lượng tấn công thì chuyển về Unknown_Anomaly
             if float(feat_row.get("uptime_roll_mean", 100.0)) <= 5.0 and float(feat_row.get("throughput_roll_mean", 0.0)) < 2.0:
                 fault_class = "Unknown_Anomaly"
                 confidence = 0.0
@@ -420,7 +392,7 @@ class AIOpsStateEngine:
                 else:
                     fault_class = best_cls
                 confidence = round(best_p * 100.0, 2)
-            # Truy vết ĐỘNG IP tấn công thực tế từ bộ đếm kernel `AIOPS_ACCT_IN` (hỗ trợ cả 3 phía Internet/Branch/LAN)
+            # Truy vết IP tấn công từ bộ đếm kernel AIOPS_ACCT_IN
             if fault_class in ("SynFlood", "HttpFlood", "SshBruteforce", "PortScan"):
                 det_ips, target_ov = self.collector.detect_attacker_ips(fault_class, service)
             else:
@@ -558,10 +530,7 @@ class AIOpsStateEngine:
         List[Tuple[Dict[str, Any], Dict[str, Any], str, str, str, str]],
         List[Tuple[str, Dict[str, Any]]],
     ]:
-        """
-        Tự động điều phối ứng phó + Chính sách Leo thang L1 -> L2 -> L3 + Auto-Resolved.
-        Trả về `(actions_to_run, notify_events)` để thực thi `iptables` & Telegram NGOÀI lock.
-        """
+        """Điều phối ứng phó, leo thang cảnh báo L1-L3 và hồi phục tự động."""
         now_ts = time.time()
         actions_to_run: List[Tuple[Dict[str, Any], Dict[str, Any], str, str, str, str]] = []
         notify_events: List[Tuple[str, Dict[str, Any]]] = []
@@ -688,7 +657,7 @@ class AIOpsStateEngine:
                         )
                     )
                 else:
-                    # Quy tắc an toàn bắt buộc: Unknown_Anomaly, tắt L3 auto, hoặc độ tin cậy < ngưỡng KHÔNG tự chặn
+                    # Không tự chặn với Unknown_Anomaly, khi tắt L3 auto hoặc độ tin cậy dưới ngưỡng
                     target_str = f"{srv_doc['service_name']} ({srv_doc['address']}:{srv_doc['port']})"
                     reason = (
                         "chế độ tự bảo vệ Tầng 3 đang tắt"
@@ -740,7 +709,7 @@ class AIOpsStateEngine:
                         )
                     )
 
-        # 2) Kiểm tra leo thang cảnh báo thủ công cho Unknown_Anomaly (TUYỆT ĐỐI không tự chạy iptables)
+        # 2) Leo thang cảnh báo thủ công cho Unknown_Anomaly (không tự chạy iptables)
         for sid, info in list(self.alerted_services.items()):
             if info.get("fault_class") != "Unknown_Anomaly" or sid in self.pending_approvals:
                 continue
@@ -784,7 +753,7 @@ class AIOpsStateEngine:
             if not svc_policy["is_active"]:
                 continue
 
-            # Tầng 0 (SUPPRESSED): TransientSpike -> CHỈ ghi log, TUYỆT ĐỐI KHÔNG gửi Telegram!
+            # Tầng 0: TransientSpike chỉ ghi log, không gửi Telegram
             if ev["severity_level"] == "MEDIUM" and not ev["policy_gate"]["trigger_model3"]:
                 if now_ts - self.spike_log_cooldown.get(sid, 0.0) >= float(getattr(self, "spike_log_cooldown_seconds", 18.0)):
                     self.spike_log_cooldown[sid] = now_ts
@@ -1014,7 +983,7 @@ class AIOpsStateEngine:
         lab_up: bool,
         dp_ready: bool,
     ) -> Dict[str, Dict[str, Any]]:
-        """Tính Cửa sổ trượt + Batch Model 1 EIF + Model 2 RCA NGOÀI self._lock để HTTP không bị trễ."""
+        """Tính cửa sổ trượt và suy luận AI ngoài lock."""
         _, _, sla_map = sample
         default_offline_kpis = {
             "latency": 2.0,
@@ -1031,7 +1000,7 @@ class AIOpsStateEngine:
             feat_row = self._build_sliding_window_row_for_service(sid, inst_kpis)
             feat_rows.append((srv, feat_row))
 
-        # Gọi EIF 1 LẦN DUY NHẤT theo batch (nhanh gấp 4x so với gọi lẻ từng dịch vụ!)
+        # Suy luận Model 1 EIF theo batch cho các dịch vụ
         m1_cols: List[str] = self.m1_bundle["feature_names"]
         if feat_rows:
             x_m1_batch = np.array([[float(fr.get(c, 0.0)) for c in m1_cols] for _, fr in feat_rows])
@@ -1390,7 +1359,7 @@ class AIOpsStateEngine:
         self.active_service_rules[sid] = rule_record
 
     def _dispatch_notify_events(self, events: List[Tuple[str, Dict[str, Any]]]) -> None:
-        """Đẩy danh sách thông báo sang Telegram notifier NGOÀI `self._lock` (không bao giờ chặn HTTP)."""
+        """Gửi danh sách thông báo sang Telegram ngoài lock."""
         for kind, payload in events:
             try:
                 if kind == "pending_l1":
@@ -1462,7 +1431,7 @@ class AIOpsStateEngine:
                 )
                 self._patch_latest_state_unlocked()
 
-            # Gửi báo cáo đã chặn kèm nút Rollback sang Telegram NGOÀI lock
+            # Gửi báo cáo đã xử lý sang Telegram ngoài lock
             self.notifier.notify_remediated(
                 service=service,
                 plan=plan,
@@ -1769,11 +1738,7 @@ class AIOpsStateEngine:
                 return st
 
     def process_alertmanager_webhook(self, body: Dict[str, Any]) -> int:
-        """
-        Xử lý webhook cảnh báo hạ tầng cứng từ Prometheus/Alertmanager (`POST /alerts`):
-        - Parse danh sách alerts (`firing` / `resolved`), lưu vào `audit_logs` + MongoDB `Alerts`.
-        - Đẩy tiếp sang Telegram (CHỈ thông báo, tuyệt đối không tự chạy `iptables` từ luật tĩnh).
-        """
+        """Xử lý webhook cảnh báo hạ tầng từ Prometheus/Alertmanager (chỉ ghi log và thông báo)."""
         raw_alerts = body.get("alerts")
         if not isinstance(raw_alerts, list) or not raw_alerts:
             if isinstance(body, dict) and (body.get("labels") or body.get("alertname")):
@@ -2233,7 +2198,7 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
             if not self._require_auth():
                 return
             
-            # Trả dữ liệu bộ nhớ đệm tức thì (< 2ms), KHÔNG chặn HTTP bằng 8 truy vấn mạng tới MongoDB Atlas mỗi 2 giây!
+            # Trả dữ liệu từ bộ nhớ đệm để tránh truy vấn MongoDB liên tục mỗi chu kỳ polling
             with ENGINE._lock:
                 payload = {
                     "stats": ENGINE.db.get_collection_stats(),
@@ -2519,7 +2484,7 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
                 ENGINE.incident_cooldown.pop(sid, None)
                 ENGINE.dismissed_cooldown.pop(sid, None)
                 state = ENGINE._patch_latest_state_unlocked()
-            # Nếu dịch vụ vừa xóa đang có luật chặn iptables -> gỡ sạch luật khỏi container NGOÀI lock
+            # Gỡ luật iptables của dịch vụ vừa xóa ngoài lock
             if removed_rule is not None:
                 threading.Thread(
                     target=execute_service_rollback,

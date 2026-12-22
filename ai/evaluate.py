@@ -1,17 +1,5 @@
 #!/usr/bin/env python3
-"""
-Giai đoạn 4 & 5: Bộ Điều phối Suy luận Hệ thống (2 Model AI Colab + Công thức Dự báo Chuỗi thời gian)
-trên Dataset Hợp nhất duy nhất (`dataset/aiops_network_dataset.csv`).
-
-Luồng điều phối:
-  - Bước 1: Gọi **Model 1 (`model1_eif_detector.pkl`)** (18 đặc trưng = 6 SLA x 3 đại lượng cửa sổ trượt)
-    để đánh giá chất lượng hiện tại theo 4 mức độ (`NORMAL`, `MEDIUM`, `HIGH`, `CRITICAL`) theo ngưỡng hiệu chuẩn.
-  - Bước 2: Dùng **Holt's Damped Linear Trend (`compute_5m_trend_forecast` — Gardner & McKenzie, 1985)**
-    `S_hat(t+h|t) = l_t + phi*(1-phi^h)/(1-phi)*b_t` (H=300s, Δt=2s, h=150) để dự báo mức độ 5 phút tới.
-  - Bước 3: Cổng điều phối (Policy Gate) kích hoạt **Model 2 (`model2_rca_classifier.pkl`)**
-    (36 đặc trưng = 6 SLA x 6 đại lượng cửa sổ trượt) để phân loại nguyên nhân sự cố (5 lớp)
-    kèm kiểm tra ngưỡng tự tin (`confidence_threshold = 0.70`, dưới ngưỡng -> `Unknown_Anomaly`).
-"""
+"""Đánh giá pipeline suy luận Model 1 (EIF), dự báo 5 phút và Model 2 (XGBoost RCA)."""
 
 import argparse
 import sys
